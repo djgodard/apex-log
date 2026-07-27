@@ -217,6 +217,17 @@
       </div>
 
       <div class="card">
+        <h2>Hydration — today</h2>
+        <div id="hydrationToday"></div>
+        <div class="row" style="margin-top:10px;">
+          <button class="btn small teal" onclick="addHydration(8)">+8 oz</button>
+          <button class="btn small teal" onclick="addHydration(16)">+16 oz</button>
+          <button class="btn small teal" onclick="addHydration(24)">+24 oz</button>
+          <button class="btn small ghost" onclick="addHydration(-8)">−8 oz</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>This week's pace</h2>
         <div id="weeklyPace"></div>
       </div>
@@ -246,6 +257,13 @@
         <button class="btn" id="addBloodBtn" style="margin-top:8px;">Save panel entry</button>
       </div>
       <div class="card">
+        <h2>Bulk import from a pasted lab report</h2>
+        <p class="refnote">Paste a tab-separated table with columns: Category, Test, Unit, Low, High, then one column per draw date (e.g. what you'd copy straight out of a spreadsheet or portal export). Existing entries for the same date and marker get overwritten; everything else merges in.</p>
+        <textarea rows="6" id="bulkBloodPaste" placeholder="Paste table here..."></textarea>
+        <button class="btn teal small" id="bulkBloodImportBtn" style="margin-top:8px;">Parse &amp; import</button>
+        <div class="refnote" id="bulkBloodResult" style="margin-top:8px;"></div>
+      </div>
+      <div class="card">
         <h2>History</h2>
         <div id="bloodHistory"></div>
       </div>
@@ -253,21 +271,17 @@
 
     <!-- BODY -->
     <section class="view" id="view-body">
-      <div class="pagehead"><h1>Body Composition</h1><div class="date">weight &amp; waist trend</div></div>
+      <div class="pagehead"><h1>Body Composition</h1><div class="date">weight trend</div></div>
       <div class="card">
         <h2>Add entry</h2>
         <div class="row">
           <div><label>Date</label><input type="date" id="bodyDate"></div>
           <div><label>Weight (lb)</label><input type="number" step="0.1" id="bodyWeight"></div>
-          <div><label>Waist (in)</label><input type="number" step="0.1" id="bodyWaist"></div>
           <div><label>Body fat % (optional)</label><input type="number" step="0.1" id="bodyFat"></div>
         </div>
         <button class="btn" id="addBodyBtn">Save entry</button>
       </div>
-      <div class="grid2">
-        <div class="card"><h2>Weight trend</h2><div id="weightChart"></div></div>
-        <div class="card"><h2>Waist trend</h2><div id="waistChart"></div></div>
-      </div>
+      <div class="card"><h2>Weight trend</h2><div id="weightChart"></div></div>
       <div class="card"><h2>History</h2><div id="bodyHistory"></div></div>
     </section>
 
@@ -304,6 +318,7 @@
           <div><label>Carbs (g)</label><input type="number" id="tgtCarb"></div>
           <div><label>Fat (g)</label><input type="number" id="tgtFat"></div>
           <div><label>Fiber (g)</label><input type="number" id="tgtFiber"></div>
+          <div><label>Hydration (oz)</label><input type="number" id="tgtHydration"></div>
         </div>
         <button class="btn" id="saveTargetsBtn" style="margin-top:10px;">Save targets</button>
       </div>
@@ -366,11 +381,13 @@ const STORE_KEY = 'apexLogData_v1';
 function defaultData(){
   return {
     settings:{
-      targets:{ cal:3800, protMin:185, protMax:225, carb:460, fat:127, fiber:40 },
+      targets:{ cal:3800, protMin:185, protMax:225, carb:460, fat:127, fiber:40, hydrationOz:128 },
       cal:{ palmP:25, palmK:130, cupC:30, cupK:150, fistC:10, fistF:5, fistK:50, thumbF:10, thumbK:90 },
       google:{ clientId:'', sheetId:'' }
     },
     meta:{ updatedAt: 0 },
+    progress:{ nextIndex: 0 },
+    hydration:{},     // date -> ounces
     workoutLogs:{},   // date -> { dayKey -> { exerciseName -> [{w,r,rpe}], finisher:{duration,notes} } }
     meals:{},         // date -> [ {id,name,palm,cup,fist,thumb,note,totals} ]
     body:[],          // [{date,weight,waist,fat}]
@@ -391,7 +408,9 @@ function load(){
         cal: Object.assign(d.settings.cal, (parsed.settings||{}).cal||{}),
         google: Object.assign(d.settings.google, (parsed.settings||{}).google||{})
       }),
-      meta: Object.assign(d.meta, parsed.meta||{})
+      meta: Object.assign(d.meta, parsed.meta||{}),
+      progress: Object.assign(d.progress, parsed.progress||{}),
+      hydration: Object.assign(d.hydration, parsed.hydration||{})
     });
   }catch(e){ console.error('load failed', e); return defaultData(); }
 }
@@ -449,7 +468,7 @@ const WAVE = [
 
 // each day: key, label, focus, warmupExtra, exercises[], finisher, extraProtocol (for cardio-only days)
 const PROGRAM_DAYS = [
-  { key:'mon', label:'Mon — Upper Push & Bike', focus:'Anti-Lateral Flexion', warmupExtra:'Universal warm-up + 2× pushups',
+  { key:'mon', label:'Day 1 — Upper Push & Bike', focus:'Anti-Lateral Flexion', warmupExtra:'Universal warm-up + 2× pushups',
     exercises:[
       {name:'Incline DB Press', reps:'8–10', weight:'70–75 lb', rpe:'7–9', note:'4-0-1-1 tempo; use knee-kick setup.'},
       {name:'Seated DB Press', reps:'10–12', weight:'55 lb', rpe:'7–9', note:'Keep torso supported against seat back.'},
@@ -459,7 +478,7 @@ const PROGRAM_DAYS = [
     ],
     finisher:'CRP Engine Upgrade: 25 min steady-state bike (Zone 2: 120–130 BPM). Strictly cap intensity to flush inflammatory markers.'
   },
-  { key:'tue', label:'Tue — Lower Hinge & Incline Treadmill', focus:'Compression & Flexion', warmupExtra:'Universal warm-up + 10× bodyweight RDLs',
+  { key:'tue', label:'Day 2 — Lower Hinge & Incline Treadmill', focus:'Compression & Flexion', warmupExtra:'Universal warm-up + 10× bodyweight RDLs',
     exercises:[
       {name:'Trap Bar Deadlift', reps:'5–8', weight:'115 lb', rpe:'7–9', note:'Neutral grip; pack lats before pulling.'},
       {name:'Romanian Deadlift', reps:'10–12', weight:'35 lb', rpe:'8', note:'Strict single-leg configuration focus.'},
@@ -469,7 +488,7 @@ const PROGRAM_DAYS = [
     ],
     finisher:'CRP Engine Upgrade: 25 min treadmill power walk (6–10% incline, 3.2–3.5 MPH). Cue: maintain "bowl of water" neutral pelvis.'
   },
-  { key:'wed', label:'Wed — Engine Day (Run Focus)', focus:'Aerobic base', warmupExtra:'5 min walk / 5 min light jog',
+  { key:'wed', label:'Day 3 — Engine Day (Run Focus)', focus:'Aerobic base', warmupExtra:'5 min walk / 5 min light jog',
     exercises:[
       {name:'Tibialis Raises', reps:'20', weight:'BW', rpe:'—', note:'Ankle integrity add-on, 3 sets.'},
       {name:'Weighted Calf Raises', reps:'20', weight:'Var', rpe:'—', note:'Ankle integrity add-on, 3 sets.'},
@@ -477,7 +496,7 @@ const PROGRAM_DAYS = [
     ],
     finisher:'CRP Engine Upgrade: 55 min continuous treadmill run at easy, uniform Zone 2 conversational pace. No high-stress intervals this block.'
   },
-  { key:'thu', label:'Thu — Upper Pull & Bike', focus:'Posterior Stability', warmupExtra:'Universal warm-up + 2× scapular pull-ups',
+  { key:'thu', label:'Day 4 — Upper Pull & Bike', focus:'Posterior Stability', warmupExtra:'Universal warm-up + 2× scapular pull-ups',
     exercises:[
       {name:'Lat Pulldowns', reps:'8–10', weight:'155–165 lb', rpe:'7–9', note:'Single-arm pulldown setup. 4s control down.'},
       {name:'Chest-Supported Row', reps:'10–12', weight:'65 lb', rpe:'8', note:'Squeeze blades explicitly for 1s at top.'},
@@ -487,7 +506,7 @@ const PROGRAM_DAYS = [
     ],
     finisher:'CRP Engine Upgrade: 25 min steady-state bike, high cadence (85+ RPM), minimal resistance.'
   },
-  { key:'fri', label:'Fri — Lower Quads & Sled Power', focus:'Rotational Power', warmupExtra:'Universal warm-up + 20× air squats',
+  { key:'fri', label:'Day 5 — Lower Quads & Sled Power', focus:'Rotational Power', warmupExtra:'Universal warm-up + 20× air squats',
     exercises:[
       {name:'Hack Squat', reps:'8–12', weight:'85 lb/side', rpe:'7–9', note:'Alternative tracking: pistol squat progressions.'},
       {name:'Bulgarian Split Squats', reps:'10 ea', weight:'35 lb/side', rpe:'8', note:'Strict upright torso; isolates quad safely.'},
@@ -497,11 +516,11 @@ const PROGRAM_DAYS = [
     ],
     finisher:'CRP Engine Upgrade: 20 min easy treadmill walk or jog. Flat, stress-free metabolic flush pace.'
   },
-  { key:'sat', label:'Sat — Aerobic Flush', focus:'Engine Focus', warmupExtra:'—',
+  { key:'sat', label:'Day 6 — Aerobic Flush', focus:'Engine Focus', warmupExtra:'—',
     exercises:[],
     finisher:'The Engine: 60 min total bike session. 50 min continuous unbroken Zone 2 (~65–70% max HR) + 10 min cooldown flush at 90+ RPM, zero resistance.'
   },
-  { key:'sun', label:'Sun — Active Recovery & Pool Decompression', focus:'Recovery', warmupExtra:'—',
+  { key:'sun', label:'Day 7 — Active Recovery & Pool Decompression', focus:'Recovery', warmupExtra:'—',
     exercises:[],
     finisher:'30 min continuous shallow-water walking/pool movement + 15 min quiet sauna decompression. Add-on: 15 min lacrosse ball rolling over glutes, upper thoracic, and chest tissues.'
   }
@@ -513,12 +532,71 @@ const KNOWN_MARKERS = [
   {key:'LDL', label:'LDL-C', unit:'mg/dL', optimal:[0,100], caution:[100,130]},
   {key:'HDL', label:'HDL-C', unit:'mg/dL', optimal:[60,999], caution:[40,60]},
   {key:'Trig', label:'Triglycerides', unit:'mg/dL', optimal:[0,80], caution:[80,150]},
+  {key:'TotalChol', label:'Total Cholesterol', unit:'mg/dL', optimal:[125,200], caution:[200,240]},
+  {key:'VLDL', label:'VLDL Cholesterol', unit:'mg/dL', optimal:[5,20], caution:[20,40]},
+  {key:'Lpa', label:'Lipoprotein(a)', unit:'nmol/L', optimal:[0,75], caution:[75,125]},
+  {key:'Homocysteine', label:'Homocysteine', unit:'umol/L', optimal:[0,10], caution:[10,14.5]},
   {key:'HbA1c', label:'HbA1c', unit:'%', optimal:[0,5.3], caution:[5.3,5.7]},
   {key:'FastGlu', label:'Fasting Glucose', unit:'mg/dL', optimal:[70,90], caution:[90,100]},
   {key:'VitD', label:'Vitamin D (25-OH)', unit:'ng/mL', optimal:[40,60], caution:[30,40]},
   {key:'Ferritin', label:'Ferritin', unit:'ng/mL', optimal:[50,150], caution:[20,50]},
-  {key:'TSH', label:'TSH', unit:'mIU/L', optimal:[0.5,2.5], caution:[2.5,4.5]}
+  {key:'TSH', label:'TSH', unit:'mIU/L', optimal:[0.5,2.5], caution:[2.5,4.5]},
+  {key:'B12', label:'Vitamin B12', unit:'pg/mL', optimal:[500,1245], caution:[232,500]},
+  {key:'Zinc', label:'Zinc', unit:'ug/dL', optimal:[44,115], caution:[35,44]},
+  {key:'Copper', label:'Copper', unit:'ug/dL', optimal:[66,121], caution:[55,66]},
+  {key:'TestoT', label:'Testosterone Total', unit:'ng/dL', optimal:[400,900], caution:[264,400]},
+  {key:'TestoF', label:'Testosterone Free', unit:'pg/mL', optimal:[15,21.5], caution:[6.8,15]},
+  {key:'DHEAS', label:'DHEA-S', unit:'ug/dL', optimal:[150,400], caution:[102.6,150]},
+  {key:'BUN', label:'BUN', unit:'mg/dL', optimal:[6,20], caution:[20,24]},
+  {key:'Creatinine', label:'Creatinine', unit:'mg/dL', optimal:[0.76,1.1], caution:[1.1,1.27]},
+  {key:'eGFR', label:'eGFR', unit:'mL/min/1.73m2', optimal:[90,999], caution:[60,90]},
+  {key:'Sodium', label:'Sodium', unit:'mmol/L', optimal:[136,142], caution:[134,144]},
+  {key:'Potassium', label:'Potassium', unit:'mmol/L', optimal:[3.8,5.0], caution:[3.5,5.2]},
+  {key:'Chloride', label:'Chloride', unit:'mmol/L', optimal:[98,104], caution:[96,106]},
+  {key:'CO2', label:'CO2', unit:'mmol/L', optimal:[23,29], caution:[20,29]},
+  {key:'Calcium', label:'Calcium', unit:'mg/dL', optimal:[8.7,10.2], caution:[8.5,10.5]},
+  {key:'TotalProtein', label:'Total Protein', unit:'g/dL', optimal:[6.0,8.0], caution:[5.9,8.5]},
+  {key:'Albumin', label:'Albumin', unit:'g/dL', optimal:[4.1,5.1], caution:[3.8,4.1]},
+  {key:'Globulin', label:'Globulin', unit:'g/dL', optimal:[1.5,3.5], caution:[1.5,4.5]},
+  {key:'TotalBili', label:'Total Bilirubin', unit:'mg/dL', optimal:[0.1,1.2], caution:[1.2,2.0]},
+  {key:'AlkPhos', label:'ALK PHOS', unit:'IU/L', optimal:[47,123], caution:[47,123]},
+  {key:'AST', label:'AST', unit:'IU/L', optimal:[8,40], caution:[40,59]},
+  {key:'ALT', label:'ALT', unit:'IU/L', optimal:[7,40], caution:[40,54]}
 ];
+
+// Maps common lab report wording to the canonical labels above, so a pasted
+// panel matches even if the exact phrasing differs from KNOWN_MARKERS.
+const MARKER_ALIASES = {
+  'cholesterol':'Total Cholesterol',
+  'ldl, calculated':'LDL-C', 'ldl calculated':'LDL-C', 'ldl':'LDL-C',
+  'hdl cholesterol':'HDL-C', 'hdl':'HDL-C',
+  'vldl cholesterol cal':'VLDL Cholesterol', 'vldl cholesterol':'VLDL Cholesterol',
+  'apolipoprotein b':'ApoB',
+  'lipoprotein (a)':'Lipoprotein(a)', 'lipoprotein(a)':'Lipoprotein(a)',
+  'crp, high/ultra sensitive':'hs-CRP', 'crp high/ultra sensitive':'hs-CRP', 'hs-crp':'hs-CRP',
+  'homocysteine, total':'Homocysteine',
+  'testosterone total':'Testosterone Total',
+  'testosterone free':'Testosterone Free',
+  'dhea so4':'DHEA-S', 'dhea-sulfate':'DHEA-S', 'dhea s04':'DHEA-S',
+  '25-hydroxy d, total':'Vitamin D (25-OH)', 'vitamin d, 25 hydroxy':'Vitamin D (25-OH)',
+  'vitamin b12':'Vitamin B12',
+  'zinc':'Zinc', 'copper':'Copper',
+  'glucose':'Fasting Glucose',
+  'bun':'BUN', 'bun/creatinine ratio':'BUN/Creatinine Ratio',
+  'creatinine':'Creatinine', 'egfr':'eGFR',
+  'sodium':'Sodium', 'potassium':'Potassium', 'chloride':'Chloride',
+  'carbon dioxide':'CO2', 'calcium':'Calcium',
+  'protein, total':'Total Protein', 'albumin':'Albumin', 'globulin, total':'Globulin',
+  'bilirubin, total':'Total Bilirubin',
+  'alk phos':'ALK PHOS',
+  'ast (sgot) (ref)':'AST', 'ast (sgot)':'AST', 'ast':'AST',
+  'alt (sgpt) (ref)':'ALT', 'alt (sgpt)':'ALT', 'alt':'ALT',
+  'hba1c':'HbA1c', 'tsh':'TSH', 'ferritin':'Ferritin'
+};
+function canonicalLabel(raw){
+  const key = raw.trim().toLowerCase();
+  return MARKER_ALIASES[key] || raw.trim();
+}
 
 /* =====================================================================
    NAV
@@ -601,16 +679,25 @@ function renderProfileBlocks(){
     </table>`;
 }
 
-let activeDayKey = PROGRAM_DAYS[new Date().getDay()===0?6:new Date().getDay()-1].key;
+let activeDayKey = PROGRAM_DAYS[DATA.progress.nextIndex % PROGRAM_DAYS.length].key;
 
 function renderDayTabs(){
   const wrap = document.getElementById('dayTabs');
+  const nextKey = PROGRAM_DAYS[DATA.progress.nextIndex % PROGRAM_DAYS.length].key;
   wrap.innerHTML = PROGRAM_DAYS.map(d=>
-    `<button data-day="${d.key}" class="${d.key===activeDayKey?'active':''}">${d.label.split('—')[0].trim()}</button>`
+    `<button data-day="${d.key}" class="${d.key===activeDayKey?'active':''}">${d.label.split('—')[0].trim()}${d.key===nextKey?' <span class="pill pr" style="margin-left:4px;">Next</span>':''}</button>`
   ).join('');
   wrap.querySelectorAll('button').forEach(b=>{
     b.addEventListener('click', ()=>{ activeDayKey=b.dataset.day; renderDayTabs(); renderDayContent(); });
   });
+}
+
+function advanceToNextWorkout(){
+  DATA.progress.nextIndex = (DATA.progress.nextIndex + 1) % PROGRAM_DAYS.length;
+  save();
+  activeDayKey = PROGRAM_DAYS[DATA.progress.nextIndex].key;
+  renderDayTabs(); renderDayContent(); renderTodayView();
+  toast('Marked complete — next up: ' + PROGRAM_DAYS[DATA.progress.nextIndex].label.split('—')[1].trim());
 }
 
 function getLogFor(date, dayKey){
@@ -624,8 +711,12 @@ function renderDayContent(){
   const date = todayISO();
   const week = document.getElementById('weekSelect').value;
   const log = getLogFor(date, activeDayKey);
+  const isNext = PROGRAM_DAYS[DATA.progress.nextIndex % PROGRAM_DAYS.length].key === activeDayKey;
   let html = `<div class="card"><h2>${day.label}</h2>
-    <div class="refnote">Focus: ${day.focus} · Warm-up: ${day.warmupExtra}</div></div>`;
+    <div class="refnote">Focus: ${day.focus} · Warm-up: ${day.warmupExtra}</div>
+    ${isNext ? `<button class="btn small" style="margin-top:10px;" onclick="advanceToNextWorkout()">✓ Mark complete — advance rotation</button>`
+             : `<div class="refnote" style="margin-top:8px;">Viewing for reference — your rotation is currently on <strong>${PROGRAM_DAYS[DATA.progress.nextIndex % PROGRAM_DAYS.length].label}</strong>.</div>`}
+    </div>`;
 
   if(day.exercises.length===0){
     html += `<div class="card"><h3>Session protocol</h3><p>${day.finisher}</p>
@@ -770,7 +861,7 @@ function isoWeekDayIndex(dateStr){
 function weeklyTotals(referenceDate){
   const start = isoWeekStart(referenceDate);
   const startD = new Date(start+'T00:00:00');
-  let totals = {kcal:0,protein:0,carb:0,fat:0,fiber:0};
+  let totals = {kcal:0,protein:0,carb:0,fat:0,fiber:0,hydration:0};
   for(let i=0;i<7;i++){
     const d = new Date(startD); d.setDate(d.getDate()+i);
     const iso = d.toISOString().slice(0,10);
@@ -778,8 +869,26 @@ function weeklyTotals(referenceDate){
       totals.kcal+=m.totals.kcal; totals.protein+=m.totals.protein;
       totals.carb+=m.totals.carb; totals.fat+=m.totals.fat; totals.fiber+=m.totals.fiber;
     });
+    totals.hydration += DATA.hydration[iso] || 0;
   }
   return totals;
+}
+
+function addHydration(oz){
+  const date = todayISO();
+  DATA.hydration[date] = Math.max(0, (DATA.hydration[date]||0) + oz);
+  save();
+  renderHydrationCard();
+  renderWeeklyPace();
+}
+function renderHydrationCard(){
+  const date = todayISO();
+  const oz = DATA.hydration[date] || 0;
+  const target = DATA.settings.targets.hydrationOz;
+  const pct = Math.min(150, Math.round((oz/target)*100));
+  document.getElementById('hydrationToday').innerHTML = `
+    <div class="statline"><span>Water</span><span class="num">${oz} / ${target} oz (${pct}%)</span></div>
+    <div class="barwrap"><div class="barfill ${pct>115?'over':''}" style="width:${Math.min(100,pct)}%;"></div></div>`;
 }
 
 function renderWeeklyPace(){
@@ -793,7 +902,8 @@ function renderWeeklyPace(){
     {label:'Protein', have:totals.protein, target:((t.protMin+t.protMax)/2)*7, unit:'g'},
     {label:'Carbs', have:totals.carb, target:t.carb*7, unit:'g'},
     {label:'Fat', have:totals.fat, target:t.fat*7, unit:'g'},
-    {label:'Fiber', have:totals.fiber, target:t.fiber*7, unit:'g'}
+    {label:'Fiber', have:totals.fiber, target:t.fiber*7, unit:'g'},
+    {label:'Hydration', have:totals.hydration, target:t.hydrationOz*7, unit:'oz'}
   ];
   let html = `<div class="refnote" style="margin-bottom:10px;">Day ${dayIdx} of 7 this week (${elapsedPct}% elapsed) — pace shown against weekly totals so gaps between check-ins don't distort the picture.</div>`;
   rows.forEach(r=>{
@@ -844,6 +954,7 @@ function renderNutritionView(){
   document.getElementById('nutriDateLabel').textContent = fmtDate(todayISO());
   if(!document.getElementById('mealDate').value) document.getElementById('mealDate').value = todayISO();
   updateMealPreview();
+  renderHydrationCard();
   renderWeeklyPace();
   renderMealList();
 }
@@ -880,12 +991,67 @@ document.getElementById('addBloodBtn').addEventListener('click', ()=>{
 });
 
 function markerStatus(label, value){
+  if(typeof value !== 'number' || isNaN(value)) return null;
   const known = KNOWN_MARKERS.find(m=>m.label===label);
   if(!known) return null;
   const [oLo,oHi] = known.optimal;
   if(value>=oLo && value<=oHi) return 'ok';
   return 'warn';
 }
+
+function parseLabDate(s){
+  s = s.trim();
+  const parts = s.split('/');
+  if(parts.length!==3) return null;
+  let [m,d,y] = parts;
+  if(y.length===2) y = (parseInt(y,10)<50 ? '20' : '19') + y;
+  if(y.length!==4) return null;
+  return y.padStart(4,'0')+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0');
+}
+
+function parseBulkBloodPaste(text){
+  const lines = text.trim().split(/\r?\n/).filter(l=>l.trim().length);
+  if(lines.length<2) return {imported:0, skippedDates:[], markerCount:0};
+  const header = lines[0].split('\t');
+  const dateCols = header.slice(5).map((h,i)=>({idx:5+i, raw:h.trim(), iso:parseLabDate(h.trim())}));
+  const skippedDates = [...new Set(dateCols.filter(d=>!d.iso && d.raw).map(d=>d.raw))];
+  const validCols = dateCols.filter(d=>d.iso);
+  const touchedDates = new Set();
+  let markerCount = 0;
+  for(let li=1; li<lines.length; li++){
+    const cols = lines[li].split('\t');
+    if(cols.length<5) continue;
+    const testName = (cols[1]||'').trim();
+    const unit = (cols[2]||'').trim();
+    if(!testName) continue;
+    const label = canonicalLabel(testName);
+    validCols.forEach(dc=>{
+      const raw = (cols[dc.idx]||'').trim();
+      if(!raw || raw==='-') return;
+      const numeric = parseFloat(raw.replace(/[<>]/g,''));
+      const value = isNaN(numeric) ? raw : numeric;
+      let entry = DATA.blood.find(b=>b.date===dc.iso);
+      if(!entry){ entry = {date:dc.iso, markers:{}}; DATA.blood.push(entry); }
+      entry.markers[label] = {value, unit};
+      touchedDates.add(dc.iso);
+      markerCount++;
+    });
+  }
+  DATA.blood.sort((a,b)=>a.date.localeCompare(b.date));
+  save();
+  return {imported:touchedDates.size, skippedDates, markerCount};
+}
+
+document.getElementById('bulkBloodImportBtn').addEventListener('click', ()=>{
+  const text = document.getElementById('bulkBloodPaste').value;
+  if(!text.trim()){ toast('Paste a table first.'); return; }
+  const result = parseBulkBloodPaste(text);
+  let msg = `Imported ${result.markerCount} values across ${result.imported} draw dates.`;
+  if(result.skippedDates.length) msg += ` Skipped ambiguous date column(s): ${result.skippedDates.join(', ')} — no year specified.`;
+  document.getElementById('bulkBloodResult').textContent = msg;
+  toast('Import complete.');
+  renderBloodView();
+});
 
 function renderBloodHistory(){
   if(DATA.blood.length===0){ document.getElementById('bloodHistory').innerHTML='<div class="empty">No panels logged yet.</div>'; return; }
@@ -911,14 +1077,13 @@ function renderBloodView(){ renderBloodInputs(); renderBloodHistory(); }
 document.getElementById('addBodyBtn').addEventListener('click', ()=>{
   const date = document.getElementById('bodyDate').value || todayISO();
   const weight = parseFloat(document.getElementById('bodyWeight').value)||null;
-  const waist = parseFloat(document.getElementById('bodyWaist').value)||null;
   const fat = parseFloat(document.getElementById('bodyFat').value)||null;
-  if(weight===null && waist===null && fat===null){ toast('Enter at least one value.'); return; }
+  if(weight===null && fat===null){ toast('Enter at least one value.'); return; }
   DATA.body = DATA.body.filter(b=>b.date!==date);
-  DATA.body.push({date, weight, waist, fat});
+  DATA.body.push({date, weight, fat});
   DATA.body.sort((a,b)=>a.date.localeCompare(b.date));
   save();
-  document.getElementById('bodyWeight').value=''; document.getElementById('bodyWaist').value=''; document.getElementById('bodyFat').value='';
+  document.getElementById('bodyWeight').value=''; document.getElementById('bodyFat').value='';
   toast('Saved.');
   renderBodyView();
 });
@@ -946,13 +1111,11 @@ function svgSpark(points, color, unit){
 function renderBodyView(){
   if(!document.getElementById('bodyDate').value) document.getElementById('bodyDate').value = todayISO();
   const weightPts = DATA.body.filter(b=>b.weight!=null).map(b=>({date:b.date, v:b.weight}));
-  const waistPts = DATA.body.filter(b=>b.waist!=null).map(b=>({date:b.date, v:b.waist}));
   document.getElementById('weightChart').innerHTML = svgSpark(weightPts, '#c9a227', ' lb');
-  document.getElementById('waistChart').innerHTML = svgSpark(waistPts, '#2f6f62', ' in');
   if(DATA.body.length===0){ document.getElementById('bodyHistory').innerHTML='<div class="empty">No entries yet.</div>'; return; }
-  let html = '<table><tr><th>Date</th><th>Weight</th><th>Waist</th><th>Body fat %</th><th></th></tr>';
+  let html = '<table><tr><th>Date</th><th>Weight</th><th>Body fat %</th><th></th></tr>';
   [...DATA.body].reverse().forEach(b=>{
-    html += `<tr><td>${fmtDate(b.date)}</td><td class="num">${b.weight??'—'}</td><td class="num">${b.waist??'—'}</td><td class="num">${b.fat??'—'}</td>
+    html += `<tr><td>${fmtDate(b.date)}</td><td class="num">${b.weight??'—'}</td><td class="num">${b.fat??'—'}</td>
       <td><button class="iconbtn" onclick="deleteBody('${b.date}')">✕</button></td></tr>`;
   });
   html += '</table>';
@@ -1009,6 +1172,7 @@ function loadSettingsForm(){
   document.getElementById('tgtCarb').value = t.carb;
   document.getElementById('tgtFat').value = t.fat;
   document.getElementById('tgtFiber').value = t.fiber;
+  document.getElementById('tgtHydration').value = t.hydrationOz;
   document.getElementById('calPalmP').value = c.palmP;
   document.getElementById('calPalmK').value = c.palmK;
   document.getElementById('calCupC').value = c.cupC;
@@ -1028,7 +1192,8 @@ document.getElementById('saveTargetsBtn').addEventListener('click', ()=>{
     protMax: parseFloat(document.getElementById('tgtProtMax').value)||0,
     carb: parseFloat(document.getElementById('tgtCarb').value)||0,
     fat: parseFloat(document.getElementById('tgtFat').value)||0,
-    fiber: parseFloat(document.getElementById('tgtFiber').value)||0
+    fiber: parseFloat(document.getElementById('tgtFiber').value)||0,
+    hydrationOz: parseFloat(document.getElementById('tgtHydration').value)||0
   };
   save(); toast('Targets saved.'); renderAll();
 });
@@ -1085,9 +1250,9 @@ document.getElementById('importFile').addEventListener('change', (e)=>{
 ===================================================================== */
 function renderTodayView(){
   document.getElementById('todayDateLabel').textContent = fmtDate(todayISO());
-  const day = PROGRAM_DAYS[new Date().getDay()===0?6:new Date().getDay()-1];
+  const day = PROGRAM_DAYS[DATA.progress.nextIndex % PROGRAM_DAYS.length];
   const log = getLogFor(todayISO(), day.key);
-  let wHtml = `<h2>Today's session — ${day.label}</h2>`;
+  let wHtml = `<h2>Up next — ${day.label}</h2>`;
   if(day.exercises.length===0){
     wHtml += `<p class="refnote">${day.finisher}</p>`;
   } else {
